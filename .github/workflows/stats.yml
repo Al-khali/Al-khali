@@ -1,10 +1,19 @@
-name: Update GitHub Stats SVGs
+name: Update stats and publish
 
 on:
   schedule:
     - cron: "0 6 * * *"
+  push:
+    branches: [main]
+    paths: [README.md, publish.sh]
   workflow_dispatch:
 
+concurrency:
+  group: publish
+
+# Refreshes the cards daily. From any repo other than the profile one, also publishes
+# README.md + its images to Al-khali/Al-khali.
+#
 # Cards are generated IN-CI by running the self-hosted github-readme-stats fork
 # (Al-khali/github-readme-stats-self) directly — no Railway dependency. The old
 # Railway backend died; a dead backend used to silently keep a value-less card.
@@ -80,7 +89,7 @@ jobs:
 
           base="http://localhost:9779"
           fetch_svg \
-            "${base}/api?username=al-khali&show_icons=true&hide_border=false&bg_color=07030f&title_color=a855f7&text_color=c084fc&border_color=3b1d6b&icon_color=6366f1&include_all_commits=true&count_private=true&rank_icon=percentile" \
+            "${base}/api?username=al-khali&custom_title=GitHub+Stats&show_icons=true&hide_border=false&bg_color=07030f&title_color=a855f7&text_color=c084fc&border_color=3b1d6b&icon_color=6366f1&include_all_commits=true&count_private=true&rank_icon=percentile" \
             assets/stats.svg "GitHub Stats" 'data-testid="commits"'
 
           # count_private + a repo-scoped PAT => private repos are included.
@@ -125,7 +134,7 @@ jobs:
           }
 
           fetch_svg \
-            "https://streak-stats.demolab.com/?user=al-khali&hide_border=true&background=07030f&border=2a0d60&ring=a855f7&fire=c084fc&currStreakNum=c084fc&currStreakLabel=a855f7&sideNums=9d7cc0&sideLabels=7c5cb0&dates=4a2d7a&stroke=2a0d60" \
+            "https://streak-stats.demolab.com/?user=al-khali&hide_border=true&background=07030f&border=2a0d60&ring=a855f7&fire=c084fc&currStreakNum=c084fc&currStreakLabel=a855f7&sideNums=c084fc&sideLabels=9d7cc0&dates=9d7cc0&stroke=2a0d60" \
             assets/streak.svg "Current Streak" ""
 
       # Activity graph: the vercel service (github-readme-activity-graph) died with
@@ -140,36 +149,24 @@ jobs:
           [ -z "${PAT_1:-}" ] && { echo "::warning::PAT_1 not set — keeping activity.svg"; exit 0; }
           python3 scripts/activity_graph.py || echo "::warning::activity graph gen failed — keeping existing"
 
-      # Trophies: the old vercel service (github-profile-trophy.vercel.app) is
-      # dead (HTTP 402 DEPLOYMENT_DISABLED). Generate them in-CI instead with a
-      # Go reimplementation. Pinned to a commit SHA because it receives PAT_1.
-      # PAT_1 (repo scope) lets the "Commits" trophy count PRIVATE work.
-      - name: Generate trophies (in-CI)
+      # Third-party actions receive PAT_1 (private contributions), so they are pinned
+      # to the exact commits that were already running here.
+      - name: Generate snake
         continue-on-error: true
-        uses: soulteary/github-profile-trophy-action@cabefc1ce203b1ce4c03dae3335aa794aefbbb80  # v1.0.0
+        uses: Platane/snk/svg-only@d8f6715049803e982ee5ff501b6b9b7d5deeb09b  # v3
         with:
-          # rank filter => only S-tier trophies are shown (curated flex).
-          # aura: closest built-in theme to Plasma Void (violet #8e57ff accents).
-          options: 'username=al-khali&theme=aura&rank=SSS,SS,S&no-frame=true&no-bg=true&column=6&margin-w=4&margin-h=4'
-          path: assets/trophies.svg
-          token: ${{ secrets.PAT_1 }}
+          github_user_name: ${{ github.repository_owner }}
+          github_token: ${{ secrets.PAT_1 || secrets.GITHUB_TOKEN }}
+          outputs: |
+            assets/snake.svg?color_snake=#c084fc&color_dots=#150a30,#3b1d6b,#6d28d9,#a855f7,#e9d5ff
 
-      # Rotates the one-liner between the FORTUNE markers in the footer —
-      # small daily bit of novelty, not worth a whole separate workflow.
-      - name: Roll a new fortune line
-        run: |
-          quotes=(
-            "close the world, txEn the nExt."
-            "no matter where you go, everyone's connected."
-            "the code doesn't care why you wrote it — it just runs."
-            "shipped is better than perfect. perfect never ships."
-            "one more commit before the wired goes dark."
-            "present day, present time... hahaha."
-            "the machines remember what you forget to document."
-            "streak unbroken. mind still wired."
-          )
-          pick="${quotes[$RANDOM % ${#quotes[@]}]}"
-          perl -0777 -i -pe 's{(<!-- FORTUNE:START -->\n<sub><i>).*?(</i></sub>\n<!-- FORTUNE:END -->)}{${1}'"$pick"'${2}}s' README.md
+      - name: Generate 3D graph
+        continue-on-error: true
+        uses: yoshi389111/github-profile-3d-contrib@fd54cf20784ed9a86dc7be48bb5eb1f74e92b4f8  # 0.7.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.PAT_1 || secrets.GITHUB_TOKEN }}
+          USERNAME: ${{ github.repository_owner }}
+          SETTING_JSON: scripts/3d-contrib-settings.json
 
       - name: Commit updated SVGs
         run: |
@@ -181,14 +178,13 @@ jobs:
           # `grep -q '<svg'` guard (matches anywhere, not just the start) let
           # through and committed broken. Strip first, then require a real <svg
           # start before staging.
-          for f in assets/stats.svg assets/top-langs.svg assets/streak.svg assets/activity.svg assets/trophies.svg; do
+          for f in assets/stats.svg assets/top-langs.svg assets/streak.svg assets/activity.svg assets/snake.svg profile-3d-contrib/profile-plasma-void.svg; do
             [ -f "$f" ] || continue
             perl -0777 -i -pe 's/\A\s+//' "$f"
             head -c 5 "$f" | grep -q '<svg' && git add "$f" || echo "::warning::$f is not a valid SVG — not staged"
           done
-          git add README.md
           git diff --staged --quiet && { echo "no changes"; exit 0; }
-          git commit -m "chore: update stats + trophy SVGs [skip ci]"
+          git commit -m "chore: update stats cards [skip ci]"
           # Race-safe push: snake/3d workflows AND manual profile edits push to
           # main concurrently. Rebase our commit onto the latest remote; on a
           # conflict keep the REMOTE README (preserve hand edits) and OUR freshly
@@ -211,3 +207,11 @@ jobs:
             echo "push retry $i…"; sleep 5
           done
           echo "::error::push failed after retries"; exit 1
+
+      - name: Publish to the public profile
+        if: github.repository != 'Al-khali/Al-khali'
+        env:
+          PAT_1: ${{ secrets.PAT_1 }}
+        run: |
+          [ -n "${PAT_1:-}" ] || { echo "::error::PAT_1 not set — nothing published"; exit 1; }
+          PUBLIC_REMOTE="https://x-access-token:${PAT_1}@github.com/Al-khali/Al-khali.git" ./publish.sh
